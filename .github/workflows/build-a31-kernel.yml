@@ -13,7 +13,7 @@ permissions:
 
 env:
   NDK_URL: https://dl.google.com/android/repository/android-ndk-r10e-linux-x86_64.zip
-  NDK_SHA1: 19af543b068bdb7f27787c2bc69aba7f
+  NDK_MD5: 19af543b068bdb7f27787c2bc69aba7f
 
 jobs:
   queue-stack:
@@ -36,7 +36,7 @@ jobs:
         run: |
           set -euo pipefail
           wget -q "$NDK_URL" -O android-ndk-r10e.zip
-          echo "$NDK_SHA1  android-ndk-r10e.zip" | sha1sum -c -
+          echo "$NDK_MD5  android-ndk-r10e.zip" | md5sum -c -
           unzip -q android-ndk-r10e.zip -d "$GITHUB_WORKSPACE"
           rm android-ndk-r10e.zip
           echo "AARCH64_TC=$GITHUB_WORKSPACE/android-ndk-r10e/toolchains/aarch64-linux-android-4.9/prebuilt/linux-x86_64/bin" >> "$GITHUB_ENV"
