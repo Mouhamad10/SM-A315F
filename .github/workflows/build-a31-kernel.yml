@@ -617,4 +617,8 @@ jobs:
             out/.config
             out/vmlinux
             out/kernel/bpf/queue_stack_maps.o
-            out/arch/arm64/boot/Image.gz-dtb\n            a31-clang-version.txt\n            a31-clang-archive.sha256
+            out/arch/arm64/boot/Image.gz-dtb
+            a31-clang-version.txt
+            a31-clang-archive.sha256
+            a31-clang-binary.sha256
+            tools/testing/selftests/bpf/test_maps
