@@ -211,6 +211,7 @@ jobs:
           set -euo pipefail
           python3 - <<'PY'
           from pathlib import Path
+          import re
           h = Path("kernel/bpf/helpers.c").read_text()
           q = Path("kernel/bpf/queue_stack_maps.c").read_text()
           u = Path("include/uapi/linux/bpf.h").read_text()
