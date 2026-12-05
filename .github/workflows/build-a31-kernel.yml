@@ -11,6 +11,9 @@ on:
 permissions:
   contents: write
 
+env:
+  CLANG_URL: https://github.com/ZyCromerZ/Clang/releases/download/14.0.6-20220602-release/Clang-14.0.6-20220602.tar.gz
+
 jobs:
   queue-stack:
     runs-on: ubuntu-22.04
@@ -26,7 +29,17 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y bc bison build-essential cpio device-tree-compiler flex \
             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi libelf-dev libncurses-dev \
-            libssl-dev lld-14 clang-14 llvm-14 make python3 rsync
+            libssl-dev lld-14 clang-14 llvm-14 make python3 rsync wget
+
+      - name: Setup pinned Android Clang 14 toolchain
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/toolchain"
+          wget -q "$CLANG_URL" -O clang.tar.gz
+          tar -xzf clang.tar.gz -C "$GITHUB_WORKSPACE/toolchain"
+          rm clang.tar.gz
+          echo "CLANG_PATH=$GITHUB_WORKSPACE/toolchain/bin" >> "$GITHUB_ENV"
+          "$GITHUB_WORKSPACE/toolchain/bin/clang" --version
 
       - name: Record exact baseline and fetch reviewed upstream fixes
         id: baseline
@@ -247,9 +260,9 @@ jobs:
             2>&1 | tee bpf54-queue-stack-build.log
           test -s out/kernel/bpf/queue_stack_maps.o
           test -s out/vmlinux
-          llvm-nm-14 out/vmlinux | grep -q 'bpf_map_push_elem_proto'
-          llvm-nm-14 out/vmlinux | grep -q 'bpf_map_pop_elem_proto'
-          llvm-nm-14 out/vmlinux | grep -q 'bpf_map_peek_elem_proto'
+          llvm-nm out/vmlinux | grep -q 'bpf_map_push_elem_proto'
+          llvm-nm out/vmlinux | grep -q 'bpf_map_pop_elem_proto'
+          llvm-nm out/vmlinux | grep -q 'bpf_map_peek_elem_proto'
           test -s out/arch/arm64/boot/Image.gz-dtb
 
       - name: Create reproducible patch artifact
