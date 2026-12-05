@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
-      - name: Clone full histories and locate the exact 4.14.186 donor baseline
+      - name: Clone and fetch exact source branches
         shell: bash
         run: |
           set -euo pipefail
@@ -24,11 +24,15 @@ jobs:
           git -C a31 fetch --no-tags origin A315FXXS5DXB1
           git -C a31 checkout --detach FETCH_HEAD
           git clone --no-tags https://github.com/stardustps/kernel_samsung_mt6768-lucreticus.git a32
+          git -C a32 fetch --no-tags origin \
+            r1-Armaros:refs/remotes/origin/r1-Armaros \
+            r2-Elysium:refs/remotes/origin/r2-Elysium \
+            openela:refs/remotes/origin/openela
           A31_HEAD=$(git -C a31 rev-parse HEAD)
           A31_BASE=66a5095b691ea5df4c416eedc6fa11890e6ce622
-          A32_R1=$(git -C a32 rev-parse r1-Armaros)
-          A32_R2=$(git -C a32 rev-parse r2-Elysium)
-          A32_OPENELA=$(git -C a32 rev-parse openela)
+          A32_R1=$(git -C a32 rev-parse refs/remotes/origin/r1-Armaros)
+          A32_R2=$(git -C a32 rev-parse refs/remotes/origin/r2-Elysium)
+          A32_OPENELA=$(git -C a32 rev-parse refs/remotes/origin/openela)
           {
             echo "A31 fork head=$A31_HEAD"
             echo "A31 source base=$A31_BASE"
@@ -43,11 +47,11 @@ jobs:
             git -C a32 show "$A32_OPENELA:Makefile" | grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL|EXTRAVERSION)'
           } | tee ancestry.txt
 
-          # Bring donor objects into the A31 object database before merge-base.
-          git -C a31 fetch --no-tags ../a32 \
-            refs/heads/r1-Armaros:refs/remotes/a32/r1-Armaros \
-            refs/heads/r2-Elysium:refs/remotes/a32/r2-Elysium \
-            refs/heads/openela:refs/remotes/a32/openela
+          git -C a31 remote add a32 ../a32
+          git -C a31 fetch --no-tags a32 \
+            refs/remotes/origin/r1-Armaros:refs/remotes/a32/r1-Armaros \
+            refs/remotes/origin/r2-Elysium:refs/remotes/a32/r2-Elysium \
+            refs/remotes/origin/openela:refs/remotes/a32/openela
           for base in "$A31_BASE" "$A31_HEAD"; do
             for ref in r1-Armaros r2-Elysium openela; do
               A32=$(git -C a31 rev-parse "refs/remotes/a32/$ref")
@@ -64,8 +68,7 @@ jobs:
             done
           done
 
-          # Find the last A32 commit whose Makefile still declared 4.14.186.
-          git -C a32 log --reverse --format=%H -- Makefile > makefile-history.txt
+          git -C a32 log --reverse --format=%H refs/remotes/origin/r1-Armaros -- Makefile > makefile-history.txt
           LAST186=""
           while IFS= read -r sha; do
             level=$(git -C a32 show "$sha:Makefile" 2>/dev/null | grep '^SUBLEVEL = ' | head -1 || true)
