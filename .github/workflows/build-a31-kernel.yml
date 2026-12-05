@@ -43,9 +43,20 @@ jobs:
           mkdir -p "$dest"
           archive=/tmp/aosp-clang-r383902.tar.gz
           if [ ! -x "$dest/bin/clang" ]; then
-            curl -fL --retry 4 --retry-delay 2 \
-              "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/0e9e7035bf8ad42437c6156e5950eab13655b26c/clang-r383902.tar.gz" \
-              -o "$archive"
+            url="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/0e9e7035bf8ad42437c6156e5950eab13655b26c/clang-r383902.tar.gz"
+            complete=false
+            for attempt in 1 2 3 4 5 6; do
+              curl -fL --continue-at - --connect-timeout 30 --max-time 900 \
+                --retry 2 --retry-all-errors --retry-delay 2 "$url" -o "$archive" || true
+              if gzip -t "$archive" 2>/dev/null; then
+                complete=true
+                break
+              fi
+              echo "Clang archive is incomplete after attempt $attempt; resuming."
+              sleep 3
+            done
+            test "$complete" = true
+            stat -c 'Pinned Clang archive bytes: %s' "$archive"
             tar -tzf "$archive" > /tmp/aosp-clang-r383902-files.txt
             grep -qx 'bin/clang' /tmp/aosp-clang-r383902-files.txt
             tar -xzf "$archive" -C "$dest"
