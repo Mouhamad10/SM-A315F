@@ -1,0 +1,61 @@
+name: A31 A32 kernel ancestry audit
+
+on:
+  push:
+    branches:
+      - bpf-5.15-a31-integration
+    paths:
+      - .github/workflows/kernel-ancestry-audit.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ancestry:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - name: Clone complete A31 and A32 histories
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --filter=blob:none https://github.com/Mouhamad10/SM-A315F.git a31
+          git -C a31 fetch --no-tags origin A315FXXS5DXB1
+          git -C a31 checkout --detach FETCH_HEAD
+          git clone --filter=blob:none https://github.com/stardustps/kernel_samsung_mt6768-lucreticus.git a32
+          git -C a32 fetch --no-tags origin r1-Armaros r2-Elysium openela bpf-5.10-phoenix bpf-5.4-phoenix
+          A31=$(git -C a31 rev-parse HEAD)
+          A32=$(git -C a32 rev-parse origin/r1-Armaros)
+          echo "A31=$A31" | tee ancestry.txt
+          echo "A32 r1-Armaros=$A32" | tee -a ancestry.txt
+          echo "A31 version:" | tee -a ancestry.txt
+          grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL|EXTRAVERSION)' a31/Makefile | tee -a ancestry.txt
+          echo "A32 version:" | tee -a ancestry.txt
+          git -C a32 show origin/r1-Armaros:Makefile | grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL|EXTRAVERSION)' | tee -a ancestry.txt
+          BASE=$(git merge-base "$A31" "$A32" || true)
+          if [ -z "$BASE" ]; then
+            echo "COMMON_BASE=NONE" | tee -a ancestry.txt
+            echo "The histories are unrelated; no commit-range cherry-pick is safe." | tee -a ancestry.txt
+          else
+            echo "COMMON_BASE=$BASE" | tee -a ancestry.txt
+            echo "A31 commits after common base: $(git rev-list --count "$BASE..$A31")" | tee -a ancestry.txt
+            echo "A32 commits after common base: $(git rev-list --count "$BASE..$A32")" | tee -a ancestry.txt
+            git log --oneline --decorate --max-count=20 "$BASE..$A32" > a32-after-base.txt
+            git log --oneline --decorate --max-count=20 "$BASE..$A31" > a31-after-base.txt
+          fi
+          for ref in r1-Armaros r2-Elysium openela bpf-5.10-phoenix bpf-5.4-phoenix; do
+            SHA=$(git -C a32 rev-parse "origin/$ref")
+            printf '%s %s\n' "$ref" "$SHA" | tee -a ancestry.txt
+          done
+      - name: Upload ancestry evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: a31-a32-kernel-ancestry
+          path: |
+            ancestry.txt
+            a32-after-base.txt
+            a31-after-base.txt
+          if-no-files-found: warn
+          retention-days: 14
