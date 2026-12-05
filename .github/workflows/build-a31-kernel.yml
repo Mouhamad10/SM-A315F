@@ -45,6 +45,7 @@ jobs:
           "$dest/bin/clang" --version | tee a31-clang-version.txt
           sha256sum "$archive" > a31-clang-archive.sha256
           echo "CLANG_TOOLS=$dest/bin" >> "$GITHUB_ENV"
+          echo "$dest/bin" >> "$GITHUB_PATH"
 
       - name: Record exact baseline and fetch reviewed upstream fixes
         id: baseline
