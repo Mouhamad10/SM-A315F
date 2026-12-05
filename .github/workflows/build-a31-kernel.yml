@@ -24,7 +24,9 @@ jobs:
       - name: Install ARM64 kernel build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y bc bison build-essential cpio device-tree-compiler flex             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi libelf-dev libncurses-dev             libssl-dev lld-14 clang-14 llvm-14 make python3 rsync
+          sudo apt-get install -y bc bison build-essential cpio device-tree-compiler flex \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi libelf-dev libncurses-dev \
+            libssl-dev lld-14 clang-14 llvm-14 make python3 rsync
 
       - name: Record exact baseline and fetch reviewed upstream fixes
         id: baseline
@@ -46,25 +48,161 @@ jobs:
             git fetch --no-tags bpf-donor "$sha"
           done
 
-      - name: Apply queue/stack implementation and mandatory correctness fixes
+      - name: Apply queue/stack implementation and resolve A31-specific integration points
         shell: bash
         run: |
           set -euo pipefail
+          first=eed675427e5ab49ee5d994cf46e4a259868c07e2
+          if git cherry-pick -x "$first"; then
+            echo "Base queue/stack patch applied cleanly."
+          else
+            echo "Resolving only the five expected A31 integration conflicts."
+            git checkout --ours -- include/uapi/linux/bpf.h kernel/bpf/Makefile \
+              kernel/bpf/core.c kernel/bpf/syscall.c kernel/bpf/verifier.c
+            python3 - <<'PY'
+          from pathlib import Path
+
+          def replace_once(path, old, new):
+              p = Path(path)
+              s = p.read_text()
+              count = s.count(old)
+              if count != 1:
+                  raise SystemExit(f"{path}: expected one anchor, found {count}: {old[:100]!r}")
+              p.write_text(s.replace(old, new, 1))
+
+          replace_once(
+              "include/uapi/linux/bpf.h",
+              "\tBPF_MAP_TYPE_PERCPU_CGROUP_STORAGE = 21,\n",
+              "\tBPF_MAP_TYPE_PERCPU_CGROUP_STORAGE = 21,\n"
+              "\tBPF_MAP_TYPE_QUEUE = 22,\n"
+              "\tBPF_MAP_TYPE_STACK = 23,\n"
+          )
+          replace_once(
+              "kernel/bpf/Makefile",
+              "obj-$(CONFIG_BPF_SYSCALL) += local_storage.o\n",
+              "obj-$(CONFIG_BPF_SYSCALL) += local_storage.o queue_stack_maps.o\n"
+          )
+          replace_once(
+              "kernel/bpf/core.c",
+              "const struct bpf_func_proto bpf_map_delete_elem_proto __weak;\n",
+              "const struct bpf_func_proto bpf_map_delete_elem_proto __weak;\n"
+              "const struct bpf_func_proto bpf_map_push_elem_proto __weak;\n"
+              "const struct bpf_func_proto bpf_map_pop_elem_proto __weak;\n"
+              "const struct bpf_func_proto bpf_map_peek_elem_proto __weak;\n"
+          )
+          replace_once(
+              "kernel/bpf/syscall.c",
+              "\t} else if (IS_FD_HASH(map)) {\n"
+              "\t\terr = bpf_fd_htab_map_lookup_elem(map, key, value);\n"
+              "\t} else {",
+              "\t} else if (IS_FD_HASH(map)) {\n"
+              "\t\terr = bpf_fd_htab_map_lookup_elem(map, key, value);\n"
+              "\t} else if (map->map_type == BPF_MAP_TYPE_QUEUE ||\n"
+              "\t\t   map->map_type == BPF_MAP_TYPE_STACK) {\n"
+              "\t\terr = map->ops->map_peek_elem(map, value);\n"
+              "\t} else {"
+          )
+          replace_once(
+              "kernel/bpf/syscall.c",
+              "\t\terr = map->ops->map_update_elem(map, key, value, attr->flags);\n"
+              "\t\trcu_read_unlock();",
+              "\t\terr = map->ops->map_update_elem(map, key, value, attr->flags);\n"
+              "\t\trcu_read_unlock();"
+          ) if False else None
+          replace_once(
+              "kernel/bpf/syscall.c",
+              "\t\trcu_read_lock();\n"
+              "\t\terr = map->ops->map_update_elem(map, key, value, attr->flags);\n"
+              "\t\trcu_read_unlock();\n"
+              "\t}\n"
+              "\t__this_cpu_dec(bpf_prog_active);",
+              "\t} else if (map->map_type == BPF_MAP_TYPE_QUEUE ||\n"
+              "\t\t   map->map_type == BPF_MAP_TYPE_STACK) {\n"
+              "\t\terr = map->ops->map_push_elem(map, value, attr->flags);\n"
+              "\t} else {\n"
+              "\t\trcu_read_lock();\n"
+              "\t\terr = map->ops->map_update_elem(map, key, value, attr->flags);\n"
+              "\t\trcu_read_unlock();\n"
+              "\t}\n"
+              "\t__this_cpu_dec(bpf_prog_active);"
+          )
+          replace_once(
+              "kernel/bpf/verifier.c",
+              "\tcase BPF_MAP_TYPE_SOCKHASH:\n"
+              "\t\tif (func_id != BPF_FUNC_sk_redirect_hash &&\n"
+              "\t\t    func_id != BPF_FUNC_sock_hash_update &&\n"
+              "\t\t    func_id != BPF_FUNC_map_delete_elem &&\n"
+              "\t\t    func_id != BPF_FUNC_msg_redirect_hash)\n"
+              "\t\t\tgoto error;\n"
+              "\t\tbreak;\n",
+              "\tcase BPF_MAP_TYPE_SOCKHASH:\n"
+              "\t\tif (func_id != BPF_FUNC_sk_redirect_hash &&\n"
+              "\t\t    func_id != BPF_FUNC_sock_hash_update &&\n"
+              "\t\t    func_id != BPF_FUNC_map_delete_elem &&\n"
+              "\t\t    func_id != BPF_FUNC_msg_redirect_hash)\n"
+              "\t\t\tgoto error;\n"
+              "\t\tbreak;\n"
+              "\tcase BPF_MAP_TYPE_QUEUE:\n"
+              "\tcase BPF_MAP_TYPE_STACK:\n"
+              "\t\tif (func_id != BPF_FUNC_map_peek_elem &&\n"
+              "\t\t    func_id != BPF_FUNC_map_pop_elem &&\n"
+              "\t\t    func_id != BPF_FUNC_map_push_elem)\n"
+              "\t\t\tgoto error;\n"
+              "\t\tbreak;\n"
+          )
+          replace_once(
+              "kernel/bpf/verifier.c",
+              "\tcase BPF_FUNC_sk_storage_delete:\n"
+              "\t\tif (map->map_type != BPF_MAP_TYPE_SK_STORAGE)\n"
+              "\t\t\tgoto error;\n"
+              "\t\tbreak;\n",
+              "\tcase BPF_FUNC_sk_storage_delete:\n"
+              "\t\tif (map->map_type != BPF_MAP_TYPE_SK_STORAGE)\n"
+              "\t\t\tgoto error;\n"
+              "\t\tbreak;\n"
+              "\tcase BPF_FUNC_map_peek_elem:\n"
+              "\tcase BPF_FUNC_map_pop_elem:\n"
+              "\tcase BPF_FUNC_map_push_elem:\n"
+              "\t\tif (map->map_type != BPF_MAP_TYPE_QUEUE &&\n"
+              "\t\t    map->map_type != BPF_MAP_TYPE_STACK)\n"
+              "\t\t\tgoto error;\n"
+              "\t\tbreak;\n"
+          )
+          replace_once(
+              "kernel/bpf/verifier.c",
+              "\tif (func_id != BPF_FUNC_tail_call &&\n"
+              "\t    func_id != BPF_FUNC_map_lookup_elem)\n",
+              "\tif (func_id != BPF_FUNC_tail_call &&\n"
+              "\t    func_id != BPF_FUNC_map_lookup_elem &&\n"
+              "\t    func_id != BPF_FUNC_map_push_elem &&\n"
+              "\t    func_id != BPF_FUNC_map_pop_elem &&\n"
+              "\t    func_id != BPF_FUNC_map_peek_elem)\n"
+          )
+          PY
+            git add include/uapi/linux/bpf.h kernel/bpf/Makefile kernel/bpf/core.c \
+              kernel/bpf/syscall.c kernel/bpf/verifier.c
+            git cherry-pick --continue
+          fi
           while read -r sha; do
+            [ "$sha" = "$first" ] && continue
             git cherry-pick -x "$sha"
           done < bpf54-queue-stack-commit-series.txt
           git diff HEAD~6..HEAD --check
           test -s kernel/bpf/queue_stack_maps.c
-          grep -q 'BPF_MAP_TYPE_QUEUE' include/uapi/linux/bpf.h
-          grep -q 'BPF_MAP_TYPE_STACK' include/uapi/linux/bpf.h
+          grep -q 'BPF_MAP_TYPE_QUEUE = 22' include/uapi/linux/bpf.h
+          grep -q 'BPF_MAP_TYPE_STACK = 23' include/uapi/linux/bpf.h
           grep -q 'BPF_MAP_TYPE_QUEUE, queue_map_ops' include/linux/bpf_types.h
           grep -q 'BPF_MAP_TYPE_STACK, stack_map_ops' include/linux/bpf_types.h
-          grep -q 'bpf_map_peek_elem,' kernel/bpf/helpers.c
+          grep -q '.func.*bpf_map_peek_elem' kernel/bpf/helpers.c
 
       - name: Configure the real A31 defconfig
         run: |
           set -euo pipefail
-          make O="$GITHUB_WORKSPACE/out" ARCH=arm64 CC=clang-14 LD=ld.lld-14             AR=llvm-ar-14 NM=llvm-nm-14 OBJCOPY=llvm-objcopy-14             OBJDUMP=llvm-objdump-14 STRIP=llvm-strip-14             CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu-             CROSS_COMPILE_ARM32=arm-linux-gnueabi- a31_defconfig
+          make O="$GITHUB_WORKSPACE/out" ARCH=arm64 CC=clang-14 LD=ld.lld-14 \
+            AR=llvm-ar-14 NM=llvm-nm-14 OBJCOPY=llvm-objcopy-14 \
+            OBJDUMP=llvm-objdump-14 STRIP=llvm-strip-14 \
+            CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- a31_defconfig
           grep -q '^CONFIG_BPF=y$' out/.config
           grep -q '^CONFIG_BPF_SYSCALL=y$' out/.config
           grep -q '^CONFIG_BPF_JIT=y$' out/.config
@@ -74,7 +212,12 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          make O="$GITHUB_WORKSPACE/out" ARCH=arm64 CC=clang-14 LD=ld.lld-14             AR=llvm-ar-14 NM=llvm-nm-14 OBJCOPY=llvm-objcopy-14             OBJDUMP=llvm-objdump-14 STRIP=llvm-strip-14             CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu-             CROSS_COMPILE_ARM32=arm-linux-gnueabi- -j"$(nproc)" Image.gz-dtb             2>&1 | tee bpf54-queue-stack-build.log
+          make O="$GITHUB_WORKSPACE/out" ARCH=arm64 CC=clang-14 LD=ld.lld-14 \
+            AR=llvm-ar-14 NM=llvm-nm-14 OBJCOPY=llvm-objcopy-14 \
+            OBJDUMP=llvm-objdump-14 STRIP=llvm-strip-14 \
+            CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- -j"$(nproc)" Image.gz-dtb \
+            2>&1 | tee bpf54-queue-stack-build.log
           test -s out/kernel/bpf/queue_stack_maps.o
           test -s out/vmlinux
           llvm-nm-14 out/vmlinux | grep -q 'bpf_map_push_elem_proto'
@@ -92,10 +235,7 @@ jobs:
 
       - name: Push source commits only after successful build
         if: success()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          git push origin "HEAD:${GITHUB_REF_NAME}"
+        run: git push origin "HEAD:${GITHUB_REF_NAME}"
 
       - name: Upload build, patch and forensic logs
         if: always()
