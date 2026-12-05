@@ -52,6 +52,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           first=eed675427e5ab49ee5d994cf46e4a259868c07e2
           if git cherry-pick -x "$first"; then
             echo "Base queue/stack patch applied cleanly."
