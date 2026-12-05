@@ -16,48 +16,67 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
-      - name: Clone full histories and compare exact source commits
+      - name: Clone full histories and locate the exact 4.14.186 donor baseline
         shell: bash
         run: |
           set -euo pipefail
-          git clone --filter=blob:none https://github.com/Mouhamad10/SM-A315F.git a31
+          git clone --no-tags https://github.com/Mouhamad10/SM-A315F.git a31
           git -C a31 fetch --no-tags origin A315FXXS5DXB1
           git -C a31 checkout --detach FETCH_HEAD
-          git -C a31 remote add a32 https://github.com/stardustps/kernel_samsung_mt6768-lucreticus.git
-          git -C a31 fetch --no-tags --filter=blob:none a32 \
-            r1-Armaros:refs/remotes/a32/r1-Armaros \
-            r2-Elysium:refs/remotes/a32/r2-Elysium \
-            openela:refs/remotes/a32/openela \
-            bpf-5.10-phoenix:refs/remotes/a32/bpf-5.10-phoenix \
-            bpf-5.4-phoenix:refs/remotes/a32/bpf-5.4-phoenix
-
+          git clone --no-tags https://github.com/stardustps/kernel_samsung_mt6768-lucreticus.git a32
           A31_HEAD=$(git -C a31 rev-parse HEAD)
           A31_BASE=66a5095b691ea5df4c416eedc6fa11890e6ce622
-          echo "A31 fork head=$A31_HEAD" | tee ancestry.txt
-          echo "A31 source base=$A31_BASE" | tee -a ancestry.txt
-          grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL|EXTRAVERSION)' a31/Makefile | tee -a ancestry.txt
+          A32_R1=$(git -C a32 rev-parse r1-Armaros)
+          A32_R2=$(git -C a32 rev-parse r2-Elysium)
+          A32_OPENELA=$(git -C a32 rev-parse openela)
+          {
+            echo "A31 fork head=$A31_HEAD"
+            echo "A31 source base=$A31_BASE"
+            echo "A32 r1-Armaros=$A32_R1"
+            echo "A32 r2-Elysium=$A32_R2"
+            echo "A32 openela=$A32_OPENELA"
+            echo "A31 version:"
+            grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL|EXTRAVERSION)' a31/Makefile
+            echo "A32 r1 version:"
+            git -C a32 show "$A32_R1:Makefile" | grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL|EXTRAVERSION)'
+            echo "A32 openela version:"
+            git -C a32 show "$A32_OPENELA:Makefile" | grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL|EXTRAVERSION)'
+          } | tee ancestry.txt
 
-          for ref in r1-Armaros r2-Elysium openela bpf-5.10-phoenix bpf-5.4-phoenix; do
-            A32=$(git -C a31 rev-parse "refs/remotes/a32/$ref")
-            echo "A32 $ref=$A32" | tee -a ancestry.txt
-            echo "A32 $ref version:" | tee -a ancestry.txt
-            git -C a31 show "$A32:Makefile" | grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL|EXTRAVERSION)' | tee -a ancestry.txt
-            for base in "$A31_BASE" "$A31_HEAD"; do
-              if git -C a31 cat-file -e "$base^{commit}" 2>/dev/null; then
-                COMMON=$(git -C a31 merge-base "$base" "$A32" 2>/dev/null || true)
-                if [ -n "$COMMON" ]; then
-                  echo "COMMON_BASE $base vs $ref = $COMMON" | tee -a ancestry.txt
-                  echo "A31 commits after common base: $(git -C a31 rev-list --count "$COMMON..$base")" | tee -a ancestry.txt
-                  echo "A32 commits after common base: $(git -C a31 rev-list --count "$COMMON..$A32")" | tee -a ancestry.txt
-                  git -C a31 log --oneline --max-count=30 "$COMMON..$A32" > "a32-$ref-after-base.txt"
-                  break
-                fi
+          # Bring donor objects into the A31 object database before merge-base.
+          git -C a31 fetch --no-tags ../a32 \
+            refs/heads/r1-Armaros:refs/remotes/a32/r1-Armaros \
+            refs/heads/r2-Elysium:refs/remotes/a32/r2-Elysium \
+            refs/heads/openela:refs/remotes/a32/openela
+          for base in "$A31_BASE" "$A31_HEAD"; do
+            for ref in r1-Armaros r2-Elysium openela; do
+              A32=$(git -C a31 rev-parse "refs/remotes/a32/$ref")
+              COMMON=$(git -C a31 merge-base "$base" "$A32" 2>/dev/null || true)
+              if [ -n "$COMMON" ]; then
+                {
+                  echo "COMMON_BASE $base vs $ref=$COMMON"
+                  echo "A31 commits after common base=$(git -C a31 rev-list --count "$COMMON..$base")"
+                  echo "A32 commits after common base=$(git -C a31 rev-list --count "$COMMON..$A32")"
+                } | tee -a ancestry.txt
+              else
+                echo "COMMON_BASE $base vs $ref=NONE" | tee -a ancestry.txt
               fi
             done
-            if ! grep -q "COMMON_BASE .* vs $ref" ancestry.txt; then
-              echo "COMMON_BASE $ref = NONE" | tee -a ancestry.txt
-            fi
           done
+
+          # Find the last A32 commit whose Makefile still declared 4.14.186.
+          git -C a32 log --reverse --format=%H -- Makefile > makefile-history.txt
+          LAST186=""
+          while IFS= read -r sha; do
+            level=$(git -C a32 show "$sha:Makefile" 2>/dev/null | grep '^SUBLEVEL = ' | head -1 || true)
+            if [ "$level" = "SUBLEVEL = 186" ]; then LAST186="$sha"; fi
+          done < makefile-history.txt
+          if [ -n "$LAST186" ]; then
+            echo "A32_LAST_4.14.186_MAKEFILE_COMMIT=$LAST186" | tee -a ancestry.txt
+            git -C a32 show -s --format='%H %P %s' "$LAST186" | tee -a ancestry.txt
+          else
+            echo "A32_LAST_4.14.186_MAKEFILE_COMMIT=NOT_FOUND" | tee -a ancestry.txt
+          fi
       - name: Upload ancestry evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -65,6 +84,6 @@ jobs:
           name: a31-a32-kernel-ancestry
           path: |
             ancestry.txt
-            a32-*-after-base.txt
+            makefile-history.txt
           if-no-files-found: warn
           retention-days: 14
