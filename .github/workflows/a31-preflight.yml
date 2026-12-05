@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - bpf-5.10-backport
+      - a31-bpf-5.4-port
 
 permissions:
   contents: read
@@ -92,6 +93,14 @@ jobs:
           echo "=== BPF ==="
           test -d kernel/bpf
           find kernel/bpf -maxdepth 1 -type f | sort | head -n 20
+
+          echo "=== BPF 5.4 instruction-path gates ==="
+          for f in include/uapi/linux/bpf.h kernel/bpf/verifier.c kernel/bpf/core.c arch/arm64/net/bpf_jit_comp.c; do
+            echo "--- $f"
+            grep -nE 'BPF_JMP32|BPF_ALU32' "$f" | head -n 30 || true
+          done
+          echo "=== A31 BPF config ==="
+          grep -E '^(CONFIG_BPF|CONFIG_BPF_SYSCALL|CONFIG_BPF_JIT|CONFIG_CGROUP_BPF|CONFIG_BPF_EVENTS)=' arch/arm64/configs/a31_defconfig || true
 
           echo "=== DTS ==="
           find arch/arm64/boot/dts -type f \
