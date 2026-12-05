@@ -64,7 +64,6 @@ jobs:
             python3 - <<'PY'
           from pathlib import Path
           import re
-          import re
 
           def replace_once(path, old, new):
               p = Path(path)
@@ -185,6 +184,109 @@ jobs:
             [ "$sha" = "$first" ] && continue
             git cherry-pick -x "$sha"
           done < bpf54-queue-stack-commit-series.txt
+          python3 - <<'PY'
+          from pathlib import Path
+
+          def replace_once(path, old, new):
+              p = Path(path)
+              s = p.read_text()
+              n = s.count(old)
+              if n != 1:
+                  raise SystemExit(f"{path}: expected one anchor, found {n}: {old[:100]!r}")
+              p.write_text(s.replace(old, new, 1))
+
+          replace_once(
+              "include/uapi/linux/bpf.h",
+              "\tBPF_BTF_GET_FD_BY_ID = 19,\n",
+              "\tBPF_BTF_GET_FD_BY_ID = 19,\n"
+              "\t/* 20 is BPF_TASK_FD_QUERY; preserve its ABI slot. */\n"
+              "\tBPF_MAP_LOOKUP_AND_DELETE_ELEM = 21,\n"
+          )
+
+          syscall_fn = r'''
+          #define BPF_MAP_LOOKUP_AND_DELETE_ELEM_LAST_FIELD value
+
+          static int map_lookup_and_delete_elem(union bpf_attr *attr)
+          {
+              void __user *ukey = u64_to_user_ptr(attr->key);
+              void __user *uvalue = u64_to_user_ptr(attr->value);
+              int ufd = attr->map_fd;
+              struct bpf_map *map;
+              void *key, *value;
+              u32 value_size;
+              struct fd f;
+              int err;
+
+              if (CHECK_ATTR(BPF_MAP_LOOKUP_AND_DELETE_ELEM))
+                  return -EINVAL;
+
+              f = fdget(ufd);
+              map = __bpf_map_get(f);
+              if (IS_ERR(map))
+                  return PTR_ERR(map);
+              if (!(f.file->f_mode & FMODE_CAN_WRITE)) {
+                  err = -EPERM;
+                  goto err_put;
+              }
+
+              key = memdup_user(ukey, map->key_size);
+              if (IS_ERR(key)) {
+                  err = PTR_ERR(key);
+                  goto err_put;
+              }
+
+              value_size = map->value_size;
+              err = -ENOMEM;
+              value = kmalloc(value_size, GFP_USER | __GFP_NOWARN);
+              if (!value)
+                  goto free_key;
+
+              if (map->map_type == BPF_MAP_TYPE_QUEUE ||
+                  map->map_type == BPF_MAP_TYPE_STACK)
+                  err = map->ops->map_pop_elem(map, value);
+              else
+                  err = -ENOTSUPP;
+
+              if (err)
+                  goto free_value;
+
+              err = -EFAULT;
+              if (copy_to_user(uvalue, value, value_size) != 0)
+                  goto free_value;
+              err = 0;
+
+          free_value:
+              kfree(value);
+          free_key:
+              kfree(key);
+          err_put:
+              fdput(f);
+              return err;
+          }
+          '''
+
+          marker = "static const struct bpf_prog_ops * const bpf_prog_types[] = {"
+          p = Path("kernel/bpf/syscall.c")
+          s = p.read_text()
+          if s.count(marker) != 1:
+              raise SystemExit("syscall insertion marker is not unique")
+          if "static int map_lookup_and_delete_elem(union bpf_attr *attr)" not in s:
+              s = s.replace(marker, syscall_fn + "\n" + marker, 1)
+          p.write_text(s)
+
+          replace_once(
+              "kernel/bpf/syscall.c",
+              "\tcase BPF_MAP_GET_NEXT_KEY:\n"
+              "\t\terr = map_get_next_key(&attr);\n"
+              "\t\tbreak;\n",
+              "\tcase BPF_MAP_GET_NEXT_KEY:\n"
+              "\t\terr = map_get_next_key(&attr);\n"
+              "\t\tbreak;\n"
+              "\tcase BPF_MAP_LOOKUP_AND_DELETE_ELEM:\n"
+              "\t\terr = map_lookup_and_delete_elem(&attr);\n"
+              "\t\tbreak;\n"
+          )
+          PY
           git diff HEAD~6..HEAD --check
           test -s kernel/bpf/queue_stack_maps.c
           grep -q 'BPF_MAP_TYPE_QUEUE = 22' include/uapi/linux/bpf.h
@@ -203,6 +305,7 @@ jobs:
           h = Path("kernel/bpf/helpers.c").read_text()
           q = Path("kernel/bpf/queue_stack_maps.c").read_text()
           u = Path("include/uapi/linux/bpf.h").read_text()
+          sys = Path("kernel/bpf/syscall.c").read_text()
           checks = {
               "peek helper dispatches to peek callback":
                   re.search(r"\.func\s*=\s*bpf_map_peek_elem,", h) is not None,
@@ -218,6 +321,11 @@ jobs:
                   "BPF_MAP_TYPE_QUEUE = 22" in u and "BPF_MAP_TYPE_STACK = 23" in u,
               "allocation rejects zero value size":
                   "attr->value_size == 0" in q,
+              "userspace pop command has stable ABI value 21":
+                  "BPF_MAP_LOOKUP_AND_DELETE_ELEM = 21" in u,
+              "userspace pop syscall is dispatched":
+                  "case BPF_MAP_LOOKUP_AND_DELETE_ELEM:" in sys and
+                  "map->ops->map_pop_elem(map, value)" in sys,
               "allocation is bounded below the memlock accounting limit":
                   "check_add_overflow" in q or "U32_MAX" in q,
           }
