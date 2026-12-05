@@ -203,9 +203,9 @@ jobs:
           u = Path("include/uapi/linux/bpf.h").read_text()
           checks = {
               "peek helper dispatches to peek callback":
-                  re.search(r"\\.func\\s*=\\s*bpf_map_peek_elem,", h) is not None,
+                  re.search(r"\.func\s*=\s*bpf_map_peek_elem,", h) is not None,
               "pop helper dispatches to pop callback":
-                  re.search(r"\\.func\\s*=\\s*bpf_map_pop_elem,", h) is not None,
+                  re.search(r"\.func\s*=\s*bpf_map_pop_elem,", h) is not None,
               "empty queue zeroes output":
                   "memset(value, 0, qs->map.value_size);" in q,
               "empty stack zeroes output":
@@ -228,10 +228,9 @@ jobs:
       - name: Configure the real A31 defconfig
         run: |
           set -euo pipefail
-          make O="$GITHUB_WORKSPACE/out" ARCH=arm64 CC=clang-14 LD=ld.lld-14 \
-            AR=llvm-ar-14 NM=llvm-nm-14 OBJCOPY=llvm-objcopy-14 \
-            OBJDUMP=llvm-objdump-14 STRIP=llvm-strip-14 \
-            CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- \
+          aarch64-linux-gnu-gcc --version | head -n 1
+          make O="$GITHUB_WORKSPACE/out" ARCH=arm64 \
+            CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- a31_defconfig
           grep -q '^CONFIG_BPF=y$' out/.config
           grep -q '^CONFIG_BPF_SYSCALL=y$' out/.config
@@ -242,10 +241,8 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          make O="$GITHUB_WORKSPACE/out" ARCH=arm64 CC=clang-14 LD=ld.lld-14 \
-            AR=llvm-ar-14 NM=llvm-nm-14 OBJCOPY=llvm-objcopy-14 \
-            OBJDUMP=llvm-objdump-14 STRIP=llvm-strip-14 \
-            CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- \
+          make O="$GITHUB_WORKSPACE/out" ARCH=arm64 \
+            CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- -j"$(nproc)" Image.gz-dtb \
             2>&1 | tee bpf54-queue-stack-build.log
           test -s out/kernel/bpf/queue_stack_maps.o
