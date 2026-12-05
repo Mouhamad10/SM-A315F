@@ -1,0 +1,147 @@
+name: A31 BPF 5.15 integration gate
+
+on:
+  push:
+    branches:
+      - bpf-5.15-a31-integration
+    paths:
+      - .github/workflows/bpf-5.15-a31-integration.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: a31-bpf-515-integration
+  cancel-in-progress: false
+
+jobs:
+  integration:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+    steps:
+      - name: Checkout exact A31 working tree
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install kernel build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential cpio flex git libelf-dev libssl-dev libncurses-dev pahole python3 python3-dev clang-14 lld-14 llvm-14 gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi device-tree-compiler
+
+      - name: Verify source identities and donor ancestry
+        id: identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "A31 commit: $(git rev-parse HEAD)"
+          echo "A31 version:"
+          grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL|EXTRAVERSION)' Makefile
+          grep -q '^VERSION = 4$' Makefile
+          grep -q '^PATCHLEVEL = 14$' Makefile
+          grep -q '^SUBLEVEL = 186$' Makefile
+
+          git clone --filter=blob:none https://github.com/stardustps/kernel_samsung_mt6768-lucreticus.git "$RUNNER_TEMP/a32"
+          git -C "$RUNNER_TEMP/a32" fetch --no-tags origin r2-Elysium
+          DONOR=f44f49d1fd2b0ad4f6ca1549b966502cd35a09ba
+          git -C "$RUNNER_TEMP/a32" cat-file -e "$DONOR^{commit}"
+          git -C "$RUNNER_TEMP/a32" merge-base --is-ancestor "$DONOR" origin/r2-Elysium
+          PARENT=$(git -C "$RUNNER_TEMP/a32" rev-parse "$DONOR^")
+          git -C "$RUNNER_TEMP/a32" show "$PARENT:Makefile" > "$RUNNER_TEMP/donor-parent-Makefile"
+          grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL|EXTRAVERSION)' "$RUNNER_TEMP/donor-parent-Makefile" | tee donor-parent-version.txt
+          grep -q '^VERSION = 4$' "$RUNNER_TEMP/donor-parent-Makefile"
+          grep -q '^PATCHLEVEL = 14$' "$RUNNER_TEMP/donor-parent-Makefile"
+          grep -q '^SUBLEVEL = 357$' "$RUNNER_TEMP/donor-parent-Makefile"
+          echo "donor_commit=$DONOR" >> "$GITHUB_OUTPUT"
+          echo "donor_parent=$PARENT" >> "$GITHUB_OUTPUT"
+          echo "A31 is 4.14.186; donor BPF commit parent is 4.14.357. This is an intentional compatibility test, not an assumed clean cherry-pick." | tee source-gap.txt
+
+      - name: Attempt exact BPF 5.15 donor commit without fuzz or skipped patches
+        id: apply
+        shell: bash
+        run: |
+          set -u
+          DONOR="${{ steps.identity.outputs.donor_commit }}"
+          git remote add bpf-donor https://github.com/stardustps/kernel_samsung_mt6768-lucreticus.git
+          git fetch --no-tags bpf-donor r2-Elysium
+          git config user.name "A31 BPF Integration CI"
+          git config user.email "actions@users.noreply.github.com"
+          set +e
+          git cherry-pick --no-commit "$DONOR" > bpf-apply.log 2>&1
+          RC=$?
+          set -e
+          if [ "$RC" -ne 0 ]; then
+            echo "result=conflict" >> "$GITHUB_OUTPUT"
+            git status --short > bpf-conflict-status.txt || true
+            git diff --name-only --diff-filter=U > bpf-conflict-files.txt || true
+            git diff --binary > bpf-conflict.diff || true
+            cat bpf-apply.log
+            echo "BPF donor patch conflicts against A31 4.14.186. No fuzzy apply and no partial patch acceptance."
+            git cherry-pick --abort >/dev/null 2>&1 || true
+            exit 0
+          fi
+          git diff --check
+          git diff --stat > bpf-diff-stat.txt
+          git diff --name-only > bpf-changed-files.txt
+          git diff --binary > bpf-5.15-a31.patch
+          echo "result=applied" >> "$GITHUB_OUTPUT"
+          echo "Exact donor commit applied cleanly; proceeding to A31 configuration and build."
+
+      - name: Configure A31 with BPF and BTF enabled
+        if: steps.apply.outputs.result == 'applied'
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ARCH=arm64
+          make O=out ARCH=arm64 CC=clang-14 LD=ld.lld-14 AR=llvm-ar-14 NM=llvm-nm-14 OBJCOPY=llvm-objcopy-14 OBJDUMP=llvm-objdump-14 STRIP=llvm-strip-14 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- a31_defconfig
+          scripts/config --file out/.config --enable BPF --enable BPF_SYSCALL --enable BPF_JIT --enable BPF_JIT_ALWAYS_ON --enable CGROUP_BPF --enable BPF_EVENTS --enable NET_CLS_BPF --enable NET_ACT_BPF --enable DEBUG_INFO --enable DEBUG_INFO_DWARF4 --enable DEBUG_INFO_BTF
+          make O=out ARCH=arm64 CC=clang-14 LD=ld.lld-14 AR=llvm-ar-14 NM=llvm-nm-14 OBJCOPY=llvm-objcopy-14 OBJDUMP=llvm-objdump-14 STRIP=llvm-strip-14 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- olddefconfig
+          grep -E '^(CONFIG_(BPF|BPF_SYSCALL|BPF_JIT|BPF_JIT_ALWAYS_ON|CGROUP_BPF|BPF_EVENTS|NET_CLS_BPF|NET_ACT_BPF|DEBUG_INFO_BTF))=' out/.config | tee bpf-config.txt
+          for sym in BPF BPF_SYSCALL BPF_JIT CGROUP_BPF BPF_EVENTS NET_CLS_BPF DEBUG_INFO_BTF; do grep -q "^CONFIG_${sym}=y$" out/.config || { echo "Required config disabled: $sym"; exit 1; }; done
+
+      - name: Build A31 ARM64 kernel with BPF backport
+        if: steps.apply.outputs.result == 'applied'
+        shell: bash
+        run: |
+          set -euo pipefail
+          make O=out ARCH=arm64 CC=clang-14 LD=ld.lld-14 AR=llvm-ar-14 NM=llvm-nm-14 OBJCOPY=llvm-objcopy-14 OBJDUMP=llvm-objdump-14 STRIP=llvm-strip-14 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- -j2 Image.gz-dtb 2>&1 | tee bpf-kernel-build.log
+          test -s out/arch/arm64/boot/Image.gz-dtb
+          file out/arch/arm64/boot/Image.gz-dtb | tee bpf-kernel-image.txt
+          sha256sum out/arch/arm64/boot/Image.gz-dtb | tee bpf-kernel-image.sha256
+
+      - name: Upload complete BPF integration diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: a31-bpf-515-integration-${{ github.run_id }}
+          path: |
+            source-gap.txt
+            donor-parent-version.txt
+            bpf-apply.log
+            bpf-conflict-status.txt
+            bpf-conflict-files.txt
+            bpf-conflict.diff
+            bpf-diff-stat.txt
+            bpf-changed-files.txt
+            bpf-5.15-a31.patch
+            bpf-config.txt
+            bpf-kernel-build.log
+            bpf-kernel-image.txt
+            bpf-kernel-image.sha256
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Final gate
+        if: always()
+        shell: bash
+        run: |
+          if [ "${{ steps.apply.outputs.result }}" != "applied" ]; then
+            echo "BPF integration gate did not reach a clean patch application."
+            exit 1
+          fi
+          if [ ! -s out/arch/arm64/boot/Image.gz-dtb ]; then
+            echo "BPF-enabled A31 kernel image was not produced."
+            exit 1
+          fi
+          echo "BPF source patch applied and A31 kernel image built. Runtime validation remains separate."
