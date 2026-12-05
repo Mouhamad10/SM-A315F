@@ -56,6 +56,10 @@ The donor is Linux 4.14.356-openela; A31 is 4.14.186 with Samsung/MediaTek chang
 
 A31 already enables the principal BPF syscall/JIT/cgroup options, but that does not establish support for every helper, map type, program type, attach type, verifier semantic, BTF feature, or kernel hook requested by the exact Android 17 userspace. The actual `netbpfload` verifier logs and extracted BPF ELF/program metadata must drive the required feature set.
 
+## Existing build workflow warning
+
+The repository's existing `.github/workflows/build-a31-kernel.yml` is named for a **BPF 5.15** port, not this BPF 5.4 target. Its current implementation clones the A32 repository without pinning the donor ref, infers a base commit from commit-message text, selects BPF patches by broad grep, defaults `skip_failed=true`, and chooses the first matching defconfig alphabetically. Therefore it is **not an acceptable validation gate** for this 5.4 backport and must not be treated as proof that a complete, coherent BPF patch stack was applied. The new branch's preflight workflow only gathers environment/source evidence; no kernel build or BPF runtime test has yet been recorded for this branch.
+
 ## Next implementation gates
 
 1. Capture and inventory the exact Android 17 BPF objects/programs/maps/helpers/attach types, including verifier rejection logs. Classify mandatory versus optional programs.
