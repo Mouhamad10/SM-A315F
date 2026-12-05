@@ -29,6 +29,12 @@ jobs:
             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi libelf-dev libncurses-dev \
             libssl-dev libcap-dev lld-14 clang-14 llvm-14 make python3 rsync wget unzip
 
+      - name: Cache pinned AOSP Clang r383902
+        uses: actions/cache@v4
+        with:
+          path: toolchain/clang/host/linux-x86/clang-r383902
+          key: aosp-clang-r383902-linux-x86_64
+
       - name: Setup pinned AOSP Android R Clang r383902
         shell: bash
         run: |
@@ -36,14 +42,20 @@ jobs:
           dest="$GITHUB_WORKSPACE/toolchain/clang/host/linux-x86/clang-r383902"
           mkdir -p "$dest"
           archive=/tmp/aosp-clang-r383902.tar.gz
-          curl -fL --retry 4 --retry-delay 2 \
-            "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/0e9e7035bf8ad42437c6156e5950eab13655b26c/clang-r383902.tar.gz" \
-            -o "$archive"
-          tar -tzf "$archive" | grep -qx 'bin/clang'
-          tar -xzf "$archive" -C "$dest"
+          if [ ! -x "$dest/bin/clang" ]; then
+            curl -fL --retry 4 --retry-delay 2 \
+              "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/0e9e7035bf8ad42437c6156e5950eab13655b26c/clang-r383902.tar.gz" \
+              -o "$archive"
+            tar -tzf "$archive" > /tmp/aosp-clang-r383902-files.txt
+            grep -qx 'bin/clang' /tmp/aosp-clang-r383902-files.txt
+            tar -xzf "$archive" -C "$dest"
+            sha256sum "$archive" > a31-clang-archive.sha256
+          else
+            echo "Restored pinned AOSP Clang from Actions cache."
+            sha256sum "$dest/bin/clang" > a31-clang-binary.sha256
+          fi
           test -x "$dest/bin/clang"
           "$dest/bin/clang" --version | tee a31-clang-version.txt
-          sha256sum "$archive" > a31-clang-archive.sha256
           echo "CLANG_TOOLS=$dest/bin" >> "$GITHUB_ENV"
           echo "$dest/bin" >> "$GITHUB_PATH"
 
