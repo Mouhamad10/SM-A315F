@@ -199,7 +199,7 @@ jobs:
               "include/uapi/linux/bpf.h",
               "\tBPF_BTF_GET_FD_BY_ID = 19,\n",
               "\tBPF_BTF_GET_FD_BY_ID = 19,\n"
-              "\t/* 20 is BPF_TASK_FD_QUERY; preserve its ABI slot. */\n"
+              "\tBPF_TASK_FD_QUERY = 20,\n"
               "\tBPF_MAP_LOOKUP_AND_DELETE_ELEM = 21,\n"
           )
 
@@ -208,30 +208,29 @@ jobs:
 
           static int map_lookup_and_delete_elem(union bpf_attr *attr)
           {
-              void __user *ukey = u64_to_user_ptr(attr->key);
               void __user *uvalue = u64_to_user_ptr(attr->value);
               int ufd = attr->map_fd;
               struct bpf_map *map;
-              void *key, *value;
+              void *value;
               u32 value_size;
               struct fd f;
               int err;
 
-              if (CHECK_ATTR(BPF_MAP_LOOKUP_AND_DELETE_ELEM))
+              if (CHECK_ATTR(BPF_MAP_LOOKUP_AND_DELETE_ELEM) || attr->key)
                   return -EINVAL;
 
               f = fdget(ufd);
               map = __bpf_map_get(f);
               if (IS_ERR(map))
                   return PTR_ERR(map);
-              if (!(f.file->f_mode & FMODE_CAN_WRITE)) {
+              if (!(f.file->f_mode & FMODE_CAN_READ) ||
+                  !(f.file->f_mode & FMODE_CAN_WRITE)) {
                   err = -EPERM;
                   goto err_put;
               }
-
-              key = memdup_user(ukey, map->key_size);
-              if (IS_ERR(key)) {
-                  err = PTR_ERR(key);
+              if ((map->map_type != BPF_MAP_TYPE_QUEUE &&
+                   map->map_type != BPF_MAP_TYPE_STACK) || map->key_size) {
+                  err = -ENOTSUPP;
                   goto err_put;
               }
 
@@ -239,14 +238,9 @@ jobs:
               err = -ENOMEM;
               value = kmalloc(value_size, GFP_USER | __GFP_NOWARN);
               if (!value)
-                  goto free_key;
+                  goto err_put;
 
-              if (map->map_type == BPF_MAP_TYPE_QUEUE ||
-                  map->map_type == BPF_MAP_TYPE_STACK)
-                  err = map->ops->map_pop_elem(map, value);
-              else
-                  err = -ENOTSUPP;
-
+              err = map->ops->map_pop_elem(map, value);
               if (err)
                   goto free_value;
 
@@ -257,8 +251,6 @@ jobs:
 
           free_value:
               kfree(value);
-          free_key:
-              kfree(key);
           err_put:
               fdput(f);
               return err;
@@ -287,7 +279,9 @@ jobs:
               "\t\tbreak;\n"
           )
           PY
-          git diff HEAD~6..HEAD --check
+          git add include/uapi/linux/bpf.h kernel/bpf/syscall.c
+          git commit -m "bpf: add userspace pop command for queue and stack maps"
+          git diff HEAD~7..HEAD --check
           test -s kernel/bpf/queue_stack_maps.c
           grep -q 'BPF_MAP_TYPE_QUEUE = 22' include/uapi/linux/bpf.h
           grep -q 'BPF_MAP_TYPE_STACK = 23' include/uapi/linux/bpf.h
@@ -321,7 +315,8 @@ jobs:
                   "BPF_MAP_TYPE_QUEUE = 22" in u and "BPF_MAP_TYPE_STACK = 23" in u,
               "allocation rejects zero value size":
                   "attr->value_size == 0" in q,
-              "userspace pop command has stable ABI value 21":
+              "userspace pop command has stable ABI values 20/21":
+                  "BPF_TASK_FD_QUERY = 20" in u and
                   "BPF_MAP_LOOKUP_AND_DELETE_ELEM = 21" in u,
               "userspace pop syscall is dispatched":
                   "case BPF_MAP_LOOKUP_AND_DELETE_ELEM:" in sys and
