@@ -63,6 +63,7 @@ jobs:
               kernel/bpf/core.c kernel/bpf/syscall.c kernel/bpf/verifier.c
             python3 - <<'PY'
           from pathlib import Path
+          import re
 
           def replace_once(path, old, new):
               p = Path(path)
@@ -202,9 +203,9 @@ jobs:
           u = Path("include/uapi/linux/bpf.h").read_text()
           checks = {
               "peek helper dispatches to peek callback":
-                  ".func\\t\\t= bpf_map_peek_elem," in h,
+                  re.search(r"\\.func\\s*=\\s*bpf_map_peek_elem,", h) is not None,
               "pop helper dispatches to pop callback":
-                  ".func\\t\\t= bpf_map_pop_elem," in h,
+                  re.search(r"\\.func\\s*=\\s*bpf_map_pop_elem,", h) is not None,
               "empty queue zeroes output":
                   "memset(value, 0, qs->map.value_size);" in q,
               "empty stack zeroes output":
