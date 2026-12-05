@@ -504,7 +504,32 @@ jobs:
           PY
           git add tools/include/uapi/linux/bpf.h tools/testing/selftests/bpf/test_maps.c
           git commit -m "test(bpf): sync tools UAPI and exercise queue stack maps"
-          git diff HEAD~8..HEAD --check
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("drivers/misc/mediatek/gpu/gpu_mali/mali_bifrost/mali-r25p0/drivers/gpu/arm/midgard/mali_kbase_kinstr_jm.c")
+          text = p.read_text()
+          old = """#else
+          // Stringify the expression if no message is given.
+          #define static_assert(e, ...)  __static_assert(e, #__VA_ARGS__, #e)
+          #define __static_assert(e, msg, ...) _Static_assert(e, msg)
+          #endif"""
+          new = """#else
+          // The 4.14 kernel headers may already provide these macros.
+          // Keep this vendor fallback only when the kernel does not define them.
+          #ifndef static_assert
+          #define static_assert(e, ...)  __static_assert(e, #__VA_ARGS__, #e)
+          #endif
+          #ifndef __static_assert
+          #define __static_assert(e, msg, ...) _Static_assert(e, msg)
+          #endif
+          #endif"""
+          if text.count(old) != 1:
+              raise SystemExit("Mali static_assert fallback did not match exactly once")
+          p.write_text(text.replace(old, new))
+          PY
+          git add drivers/misc/mediatek/gpu/gpu_mali/mali_bifrost/mali-r25p0/drivers/gpu/arm/midgard/mali_kbase_kinstr_jm.c
+          git commit -m "fix(mali): guard legacy static_assert fallback on 4.14"
+          git diff HEAD~9..HEAD --check
           test -s kernel/bpf/queue_stack_maps.c
           grep -q 'BPF_MAP_TYPE_QUEUE = 22' include/uapi/linux/bpf.h
           grep -q 'BPF_MAP_TYPE_STACK = 23' include/uapi/linux/bpf.h
