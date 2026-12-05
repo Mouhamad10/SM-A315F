@@ -87,7 +87,7 @@ jobs:
           )
           printf '%s\n' "${commits[@]}" | tee bpf54-queue-stack-commit-series.txt
           for sha in "${commits[@]}"; do
-            git fetch --no-tags bpf-donor "$sha"
+            git fetch --no-tags --depth=2 bpf-donor "$sha"
           done
 
       - name: Apply queue/stack implementation and resolve A31-specific integration points
