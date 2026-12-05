@@ -340,6 +340,10 @@ jobs:
           set -euo pipefail
           aarch64-linux-gnu-gcc --version | head -n 1
           make O="$GITHUB_WORKSPACE/out" ARCH=arm64 \
+            CC=aarch64-linux-gnu-gcc LD=aarch64-linux-gnu-ld \
+            AR=aarch64-linux-gnu-ar NM=aarch64-linux-gnu-nm \
+            OBJCOPY=aarch64-linux-gnu-objcopy OBJDUMP=aarch64-linux-gnu-objdump \
+            STRIP=aarch64-linux-gnu-strip \
             CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- a31_defconfig
           grep -q '^CONFIG_BPF=y$' out/.config
@@ -352,6 +356,10 @@ jobs:
         run: |
           set -o pipefail
           make O="$GITHUB_WORKSPACE/out" ARCH=arm64 \
+            CC=aarch64-linux-gnu-gcc LD=aarch64-linux-gnu-ld \
+            AR=aarch64-linux-gnu-ar NM=aarch64-linux-gnu-nm \
+            OBJCOPY=aarch64-linux-gnu-objcopy OBJDUMP=aarch64-linux-gnu-objdump \
+            STRIP=aarch64-linux-gnu-strip \
             CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- -j"$(nproc)" Image.gz-dtb \
             2>&1 | tee bpf54-queue-stack-build.log
