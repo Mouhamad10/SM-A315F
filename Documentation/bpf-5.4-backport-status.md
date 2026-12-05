@@ -42,9 +42,9 @@ The target already contains core BPF maps, verifier, BTF, cgroup hooks, helpers,
 
 ### 2. ARM64 JIT is a hard blocker for enabling JMP32 with current config
 
-Both the inspected A31 JIT and the inspected donor `bpf-5.4-phoenix` ARM64 JIT contain `BPF_JMP` cases but no explicit `BPF_JMP32` cases. The A31 config has `CONFIG_BPF_JIT_ALWAYS_ON=y`.
+The A31 ARM64 JIT already handles the 32-bit ALU class (`BPF_ALU`) as well as `BPF_ALU64`; ordinary ALU32 arithmetic is not the missing piece. However, both the inspected A31 JIT and the inspected donor `bpf-5.4-phoenix` ARM64 JIT contain `BPF_JMP` cases but no explicit `BPF_JMP32` cases. The A31 config has `CONFIG_BPF_JIT_ALWAYS_ON=y`.
 
-**Consequence:** do not enable JMP32 acceptance until the ARM64 JIT implements the required 32-bit jump semantics and passes instruction-level tests. Do not rely on interpreter fallback while JIT-always-on is configured. This donor branch is not, by itself, proof of complete ARM64 JMP32 support.
+**Consequence:** do not enable JMP32 acceptance until the ARM64 JIT implements the required 32-bit comparison/jump semantics and passes instruction-level tests. Do not rely on interpreter fallback while JIT-always-on is configured. This donor branch is not, by itself, proof of complete ARM64 JMP32 support.
 
 ### 3. Donor is not a drop-in replacement
 
