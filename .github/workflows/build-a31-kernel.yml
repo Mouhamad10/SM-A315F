@@ -106,13 +106,7 @@ jobs:
           )
           replace_once(
               "kernel/bpf/syscall.c",
-              "\t\terr = map->ops->map_update_elem(map, key, value, attr->flags);\n"
-              "\t\trcu_read_unlock();",
-              "\t\terr = map->ops->map_update_elem(map, key, value, attr->flags);\n"
-              "\t\trcu_read_unlock();"
-          ) if False else None
-          replace_once(
-              "kernel/bpf/syscall.c",
+              "\t} else {\n"
               "\t\trcu_read_lock();\n"
               "\t\terr = map->ops->map_update_elem(map, key, value, attr->flags);\n"
               "\t\trcu_read_unlock();\n"
