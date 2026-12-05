@@ -27,7 +27,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y bc bison build-essential cpio device-tree-compiler flex \
             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi libelf-dev libncurses-dev \
-            libssl-dev lld-14 clang-14 llvm-14 make python3 rsync wget unzip
+            libssl-dev libcap-dev lld-14 clang-14 llvm-14 make python3 rsync wget unzip
 
       - name: Setup pinned AOSP Android R Clang r383902
         shell: bash
@@ -567,6 +567,13 @@ jobs:
           "$AARCH64_TC/aarch64-linux-android-nm" out/vmlinux | grep -q 'bpf_map_pop_elem_proto'
           "$AARCH64_TC/aarch64-linux-android-nm" out/vmlinux | grep -q 'bpf_map_peek_elem_proto'
           test -s out/arch/arm64/boot/Image.gz-dtb
+
+      - name: Compile BPF queue/stack userspace selftests
+        shell: bash
+        run: |
+          set -euo pipefail
+          make -C tools/testing/selftests/bpf CC=gcc CLANG="$CLANG_TOOLS/clang" test_maps
+          test -x tools/testing/selftests/bpf/test_maps
 
       - name: Create reproducible patch artifact
         if: success()
