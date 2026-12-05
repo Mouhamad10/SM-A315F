@@ -478,7 +478,9 @@ jobs:
                             "\ttest_stackmap(0, NULL);\n", 1)
           p.write_text(s)
           PY
-          git diff HEAD~7..HEAD --check
+          git add tools/include/uapi/linux/bpf.h tools/testing/selftests/bpf/test_maps.c
+          git commit -m "test(bpf): sync tools UAPI and exercise queue stack maps"
+          git diff HEAD~8..HEAD --check
           test -s kernel/bpf/queue_stack_maps.c
           grep -q 'BPF_MAP_TYPE_QUEUE = 22' include/uapi/linux/bpf.h
           grep -q 'BPF_MAP_TYPE_STACK = 23' include/uapi/linux/bpf.h
