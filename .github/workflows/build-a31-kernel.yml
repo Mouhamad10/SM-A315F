@@ -191,6 +191,39 @@ jobs:
           grep -q 'BPF_MAP_TYPE_STACK, stack_map_ops' include/linux/bpf_types.h
           grep -q '.func.*bpf_map_peek_elem' kernel/bpf/helpers.c
 
+      - name: Verify queue/stack security and concurrency invariants
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          h = Path("kernel/bpf/helpers.c").read_text()
+          q = Path("kernel/bpf/queue_stack_maps.c").read_text()
+          u = Path("include/uapi/linux/bpf.h").read_text()
+          checks = {
+              "peek helper dispatches to peek callback":
+                  ".func\\t\\t= bpf_map_peek_elem," in h,
+              "pop helper dispatches to pop callback":
+                  ".func\\t\\t= bpf_map_pop_elem," in h,
+              "empty queue zeroes output":
+                  "memset(value, 0, qs->map.value_size);" in q,
+              "empty stack zeroes output":
+                  q.count("memset(value, 0, qs->map.value_size);") >= 2,
+              "NMI path uses trylock":
+                  q.count("if (in_nmi())") >= 2 and q.count("raw_spin_trylock_irqsave") >= 2,
+              "queue and stack UAPI types are present":
+                  "BPF_MAP_TYPE_QUEUE = 22" in u and "BPF_MAP_TYPE_STACK = 23" in u,
+              "allocation rejects zero value size":
+                  "attr->value_size == 0" in q,
+              "allocation checks overflow before size calculation":
+                  "check_add_overflow" in q or "U32_MAX" in q,
+          }
+          for name, ok in checks.items():
+              print(("PASS" if ok else "FAIL") + ": " + name)
+          if not all(checks.values()):
+              raise SystemExit("BPF queue/stack invariant check failed")
+          PY
+
       - name: Configure the real A31 defconfig
         run: |
           set -euo pipefail
