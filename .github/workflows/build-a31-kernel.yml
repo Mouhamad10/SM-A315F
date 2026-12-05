@@ -11,6 +11,10 @@ on:
 permissions:
   contents: write
 
+env:
+  NDK_URL: https://dl.google.com/android/repository/android-ndk-r10e-linux-x86_64.zip
+  NDK_SHA1: 19af543b068bdb7f27787c2bc69aba7f
+
 jobs:
   queue-stack:
     runs-on: ubuntu-22.04
@@ -26,7 +30,19 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y bc bison build-essential cpio device-tree-compiler flex \
             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi libelf-dev libncurses-dev \
-            libssl-dev lld-14 clang-14 llvm-14 make python3 rsync wget
+            libssl-dev lld-14 clang-14 llvm-14 make python3 rsync wget unzip
+
+      - name: Setup Android NDK r10e GCC 4.9 toolchains
+        run: |
+          set -euo pipefail
+          wget -q "$NDK_URL" -O android-ndk-r10e.zip
+          echo "$NDK_SHA1  android-ndk-r10e.zip" | sha1sum -c -
+          unzip -q android-ndk-r10e.zip -d "$GITHUB_WORKSPACE"
+          rm android-ndk-r10e.zip
+          echo "AARCH64_TC=$GITHUB_WORKSPACE/android-ndk-r10e/toolchains/aarch64-linux-android-4.9/prebuilt/linux-x86_64/bin" >> "$GITHUB_ENV"
+          echo "ARM32_TC=$GITHUB_WORKSPACE/android-ndk-r10e/toolchains/arm-linux-androideabi-4.9/prebuilt/linux-x86_64/bin" >> "$GITHUB_ENV"
+          "$GITHUB_WORKSPACE/android-ndk-r10e/toolchains/aarch64-linux-android-4.9/prebuilt/linux-x86_64/bin/aarch64-linux-android-gcc" --version
+          "$GITHUB_WORKSPACE/android-ndk-r10e/toolchains/arm-linux-androideabi-4.9/prebuilt/linux-x86_64/bin/arm-linux-androideabi-gcc" --version
 
       - name: Record exact baseline and fetch reviewed upstream fixes
         id: baseline
@@ -335,12 +351,14 @@ jobs:
           set -euo pipefail
           aarch64-linux-gnu-gcc --version | head -n 1
           make O="$GITHUB_WORKSPACE/out" ARCH=arm64 \
-            CC=aarch64-linux-gnu-gcc LD=aarch64-linux-gnu-ld \
-            AR=aarch64-linux-gnu-ar NM=aarch64-linux-gnu-nm \
-            OBJCOPY=aarch64-linux-gnu-objcopy OBJDUMP=aarch64-linux-gnu-objdump \
-            STRIP=aarch64-linux-gnu-strip \
-            CROSS_COMPILE=aarch64-linux-gnu- \
-            CROSS_COMPILE_ARM32=arm-linux-gnueabi- a31_defconfig
+            CC="$AARCH64_TC/aarch64-linux-android-gcc" LD="$AARCH64_TC/aarch64-linux-android-ld" \
+            AR="$AARCH64_TC/aarch64-linux-android-ar" NM="$AARCH64_TC/aarch64-linux-android-nm" \
+            OBJCOPY="$AARCH64_TC/aarch64-linux-android-objcopy" \
+            OBJDUMP="$AARCH64_TC/aarch64-linux-android-objdump" \
+            STRIP="$AARCH64_TC/aarch64-linux-android-strip" \
+            CROSS_COMPILE="$AARCH64_TC/aarch64-linux-android-" \
+            CROSS_COMPILE_ARM32="$ARM32_TC/arm-linux-androideabi-" \
+            HOSTCC=gcc a31_defconfig
           grep -q '^CONFIG_BPF=y$' out/.config
           grep -q '^CONFIG_BPF_SYSCALL=y$' out/.config
           grep -q '^CONFIG_BPF_JIT=y$' out/.config
@@ -351,18 +369,20 @@ jobs:
         run: |
           set -o pipefail
           make O="$GITHUB_WORKSPACE/out" ARCH=arm64 \
-            CC=aarch64-linux-gnu-gcc LD=aarch64-linux-gnu-ld \
-            AR=aarch64-linux-gnu-ar NM=aarch64-linux-gnu-nm \
-            OBJCOPY=aarch64-linux-gnu-objcopy OBJDUMP=aarch64-linux-gnu-objdump \
-            STRIP=aarch64-linux-gnu-strip \
-            CROSS_COMPILE=aarch64-linux-gnu- \
-            CROSS_COMPILE_ARM32=arm-linux-gnueabi- -j"$(nproc)" Image.gz-dtb \
+            CC="$AARCH64_TC/aarch64-linux-android-gcc" LD="$AARCH64_TC/aarch64-linux-android-ld" \
+            AR="$AARCH64_TC/aarch64-linux-android-ar" NM="$AARCH64_TC/aarch64-linux-android-nm" \
+            OBJCOPY="$AARCH64_TC/aarch64-linux-android-objcopy" \
+            OBJDUMP="$AARCH64_TC/aarch64-linux-android-objdump" \
+            STRIP="$AARCH64_TC/aarch64-linux-android-strip" \
+            CROSS_COMPILE="$AARCH64_TC/aarch64-linux-android-" \
+            CROSS_COMPILE_ARM32="$ARM32_TC/arm-linux-androideabi-" \
+            HOSTCC=gcc -j"$(nproc)" Image.gz-dtb \
             2>&1 | tee bpf54-queue-stack-build.log
           test -s out/kernel/bpf/queue_stack_maps.o
           test -s out/vmlinux
-          llvm-nm-14 out/vmlinux | grep -q 'bpf_map_push_elem_proto'
-          llvm-nm-14 out/vmlinux | grep -q 'bpf_map_pop_elem_proto'
-          llvm-nm-14 out/vmlinux | grep -q 'bpf_map_peek_elem_proto'
+          "$AARCH64_TC/aarch64-linux-android-nm" out/vmlinux | grep -q 'bpf_map_push_elem_proto'
+          "$AARCH64_TC/aarch64-linux-android-nm" out/vmlinux | grep -q 'bpf_map_pop_elem_proto'
+          "$AARCH64_TC/aarch64-linux-android-nm" out/vmlinux | grep -q 'bpf_map_peek_elem_proto'
           test -s out/arch/arm64/boot/Image.gz-dtb
 
       - name: Create reproducible patch artifact
