@@ -297,6 +297,185 @@ jobs:
           PY
           git add include/uapi/linux/bpf.h kernel/bpf/syscall.c
           git commit -m "bpf: add userspace pop command for queue and stack maps"
+          python3 - <<'PY'
+          from pathlib import Path
+
+          kernel = Path("include/uapi/linux/bpf.h").read_text()
+          tools = Path("tools/include/uapi/linux/bpf.h")
+          user = tools.read_text()
+
+          def extract_enum(source, name):
+              start = source.index("enum " + name + " {")
+              end = source.index("\n};", start) + 3
+              return source[start:end]
+
+          def replace_enum(source, name, replacement):
+              start = source.index("enum " + name + " {")
+              end = source.index("\n};", start) + 3
+              return source[:start] + replacement + source[end:]
+
+          for name in ("bpf_cmd", "bpf_map_type"):
+              user = replace_enum(user, name, extract_enum(kernel, name))
+
+          macro_start = "#define __BPF_FUNC_MAPPER(FN)"
+          macro_end = "\n/* integer value in 'imm' field"
+          ks = kernel.index(macro_start)
+          ke = kernel.index(macro_end, ks)
+          us = user.index(macro_start)
+          ue = user.index(macro_end, us)
+          user = user[:us] + kernel[ks:ke] + user[ue:]
+          tools.write_text(user)
+          PY
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          def replace_once(path, old, new):
+              p = Path(path)
+              s = p.read_text()
+              n = s.count(old)
+              if n != 1:
+                  raise SystemExit(f"{path}: expected one anchor, found {n}: {old[:100]!r}")
+              p.write_text(s.replace(old, new, 1))
+
+          replace_once(
+              "tools/testing/selftests/bpf/test_maps.c",
+              "#include <unistd.h>\n",
+              "#include <unistd.h>\n#include <sys/syscall.h>\n"
+          )
+
+          tests = r'''
+          static int bpf_map_lookup_and_delete_elem_raw(int fd,
+                                                        const void *key,
+                                                        void *value)
+          {
+              union bpf_attr attr = {};
+
+              attr.map_fd = fd;
+              attr.key = (__u64)(unsigned long)key;
+              attr.value = (__u64)(unsigned long)value;
+              return syscall(__NR_bpf, BPF_MAP_LOOKUP_AND_DELETE_ELEM,
+                             &attr, sizeof(attr));
+          }
+
+          static void test_queuemap(int task, void *data)
+          {
+              const int map_size = 32;
+              __u32 vals[48], val = 0;
+              int fd, i;
+
+              for (i = 0; i < 48; i++)
+                  vals[i] = rand();
+
+              fd = bpf_create_map(BPF_MAP_TYPE_QUEUE, 4, sizeof(val),
+                                  map_size, map_flags);
+              assert(fd < 0 && errno == EINVAL);
+
+              fd = bpf_create_map(BPF_MAP_TYPE_QUEUE, 0, 0,
+                                  map_size, map_flags);
+              assert(fd < 0 && errno == EINVAL);
+
+              fd = bpf_create_map(BPF_MAP_TYPE_QUEUE, 0, sizeof(val),
+                                  map_size, map_flags);
+              if (map_flags & BPF_F_NO_PREALLOC) {
+                  assert(fd < 0 && errno == EINVAL);
+                  return;
+              }
+              if (fd < 0) {
+                  printf("Failed to create queuemap '%s'!\n", strerror(errno));
+                  exit(1);
+              }
+
+              for (i = 0; i < map_size; i++)
+                  assert(bpf_map_update_elem(fd, NULL, &vals[i], 0) == 0);
+
+              assert(bpf_map_update_elem(fd, NULL, &val, 0) == -1 &&
+                     errno == E2BIG);
+              assert(bpf_map_lookup_elem(fd, NULL, &val) == 0 &&
+                     val == vals[0]);
+
+              for (i = map_size; i < 48; i++)
+                  assert(bpf_map_update_elem(fd, NULL, &vals[i], BPF_EXIST) == 0);
+
+              for (i = map_size / 2; i < 48; i++)
+                  assert(bpf_map_lookup_and_delete_elem_raw(fd, NULL, &val) == 0 &&
+                         val == vals[i]);
+
+              assert(bpf_map_lookup_and_delete_elem_raw(fd, NULL, &val) == -1 &&
+                     errno == ENOENT);
+              assert(bpf_map_delete_elem(fd, NULL) == -1 && errno == EINVAL);
+              assert(bpf_map_get_next_key(fd, NULL, NULL) == -1 && errno == EINVAL);
+              close(fd);
+          }
+
+          static void test_stackmap(int task, void *data)
+          {
+              const int map_size = 32;
+              __u32 vals[48], val = 0;
+              int fd, i;
+
+              for (i = 0; i < 48; i++)
+                  vals[i] = rand();
+
+              fd = bpf_create_map(BPF_MAP_TYPE_STACK, 4, sizeof(val),
+                                  map_size, map_flags);
+              assert(fd < 0 && errno == EINVAL);
+
+              fd = bpf_create_map(BPF_MAP_TYPE_STACK, 0, 0,
+                                  map_size, map_flags);
+              assert(fd < 0 && errno == EINVAL);
+
+              fd = bpf_create_map(BPF_MAP_TYPE_STACK, 0, sizeof(val),
+                                  map_size, map_flags);
+              if (map_flags & BPF_F_NO_PREALLOC) {
+                  assert(fd < 0 && errno == EINVAL);
+                  return;
+              }
+              if (fd < 0) {
+                  printf("Failed to create stackmap '%s'!\n", strerror(errno));
+                  exit(1);
+              }
+
+              for (i = 0; i < map_size; i++)
+                  assert(bpf_map_update_elem(fd, NULL, &vals[i], 0) == 0);
+
+              assert(bpf_map_update_elem(fd, NULL, &val, 0) == -1 &&
+                     errno == E2BIG);
+              assert(bpf_map_lookup_elem(fd, NULL, &val) == 0 &&
+                     val == vals[map_size - 1]);
+
+              for (i = map_size; i < 48; i++)
+                  assert(bpf_map_update_elem(fd, NULL, &vals[i], BPF_EXIST) == 0);
+
+              for (i = 47; i >= map_size / 2; i--)
+                  assert(bpf_map_lookup_and_delete_elem_raw(fd, NULL, &val) == 0 &&
+                         val == vals[i]);
+
+              assert(bpf_map_lookup_and_delete_elem_raw(fd, NULL, &val) == -1 &&
+                     errno == ENOENT);
+              assert(bpf_map_delete_elem(fd, NULL) == -1 && errno == EINVAL);
+              assert(bpf_map_get_next_key(fd, NULL, NULL) == -1 && errno == EINVAL);
+              close(fd);
+          }
+
+          '''
+
+          marker = "static void test_devmap(int task, void *data)"
+          p = Path("tools/testing/selftests/bpf/test_maps.c")
+          s = p.read_text()
+          if s.count(marker) != 1:
+              raise SystemExit("test_maps insertion marker is not unique")
+          if "static void test_queuemap(" not in s:
+              s = s.replace(marker, tests + "\n" + marker, 1)
+          call_marker = "\ttest_devmap(0, NULL);\n"
+          if s.count(call_marker) != 1:
+              raise SystemExit("test_maps registration marker is not unique")
+          if "test_queuemap(0, NULL);" not in s:
+              s = s.replace(call_marker, call_marker +
+                            "\ttest_queuemap(0, NULL);\n"
+                            "\ttest_stackmap(0, NULL);\n", 1)
+          p.write_text(s)
+          PY
           git diff HEAD~7..HEAD --check
           test -s kernel/bpf/queue_stack_maps.c
           grep -q 'BPF_MAP_TYPE_QUEUE = 22' include/uapi/linux/bpf.h
@@ -334,6 +513,12 @@ jobs:
               "userspace pop command has stable ABI values 20/21":
                   "BPF_TASK_FD_QUERY = 20" in u and
                   "BPF_MAP_LOOKUP_AND_DELETE_ELEM = 21" in u,
+              "tools UAPI exposes queue and stack types":
+                  "BPF_MAP_TYPE_QUEUE" in Path("tools/include/uapi/linux/bpf.h").read_text() and
+                  "BPF_MAP_TYPE_STACK" in Path("tools/include/uapi/linux/bpf.h").read_text(),
+              "selftests exercise queue and stack pop":
+                  "test_queuemap(0, NULL)" in Path("tools/testing/selftests/bpf/test_maps.c").read_text() and
+                  "test_stackmap(0, NULL)" in Path("tools/testing/selftests/bpf/test_maps.c").read_text(),
               "userspace pop syscall is dispatched":
                   "case BPF_MAP_LOOKUP_AND_DELETE_ELEM:" in sys and
                   "map->ops->map_pop_elem(map, value)" in sys,
