@@ -11,9 +11,6 @@ on:
 permissions:
   contents: write
 
-env:
-  NDK_URL: https://dl.google.com/android/repository/android-ndk-r10e-linux-x86_64.zip
-  NDK_MD5: 19af543b068bdb7f27787c2bc69aba7f
 
 jobs:
   queue-stack:
@@ -32,17 +29,22 @@ jobs:
             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi libelf-dev libncurses-dev \
             libssl-dev lld-14 clang-14 llvm-14 make python3 rsync wget unzip
 
-      - name: Setup Android NDK r10e GCC 4.9 toolchains
+      - name: Setup pinned AOSP Android R Clang r383902
+        shell: bash
         run: |
           set -euo pipefail
-          wget -q "$NDK_URL" -O android-ndk-r10e.zip
-          echo "$NDK_MD5  android-ndk-r10e.zip" | md5sum -c -
-          unzip -q android-ndk-r10e.zip -d "$GITHUB_WORKSPACE"
-          rm android-ndk-r10e.zip
-          echo "AARCH64_TC=$GITHUB_WORKSPACE/android-ndk-r10e/toolchains/aarch64-linux-android-4.9/prebuilt/linux-x86_64/bin" >> "$GITHUB_ENV"
-          echo "ARM32_TC=$GITHUB_WORKSPACE/android-ndk-r10e/toolchains/arm-linux-androideabi-4.9/prebuilt/linux-x86_64/bin" >> "$GITHUB_ENV"
-          "$GITHUB_WORKSPACE/android-ndk-r10e/toolchains/aarch64-linux-android-4.9/prebuilt/linux-x86_64/bin/aarch64-linux-android-gcc" --version
-          "$GITHUB_WORKSPACE/android-ndk-r10e/toolchains/arm-linux-androideabi-4.9/prebuilt/linux-x86_64/bin/arm-linux-androideabi-gcc" --version
+          dest="$GITHUB_WORKSPACE/toolchain/clang/host/linux-x86/clang-r383902"
+          mkdir -p "$dest"
+          archive=/tmp/aosp-clang-r383902.tar.gz
+          curl -fL --retry 4 --retry-delay 2 \
+            "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/0e9e7035bf8ad42437c6156e5950eab13655b26c/clang-r383902.tar.gz" \
+            -o "$archive"
+          tar -tzf "$archive" | grep -qx 'bin/clang'
+          tar -xzf "$archive" -C "$dest"
+          test -x "$dest/bin/clang"
+          "$dest/bin/clang" --version | tee a31-clang-version.txt
+          sha256sum "$archive" > a31-clang-archive.sha256
+          echo "CLANG_TOOLS=$dest/bin" >> "$GITHUB_ENV"
 
       - name: Record exact baseline and fetch reviewed upstream fixes
         id: baseline
@@ -536,14 +538,12 @@ jobs:
           set -euo pipefail
           aarch64-linux-gnu-gcc --version | head -n 1
           make O="$GITHUB_WORKSPACE/out" ARCH=arm64 \
-            CC="$AARCH64_TC/aarch64-linux-android-gcc" LD="$AARCH64_TC/aarch64-linux-android-ld" \
-            AR="$AARCH64_TC/aarch64-linux-android-ar" NM="$AARCH64_TC/aarch64-linux-android-nm" \
-            OBJCOPY="$AARCH64_TC/aarch64-linux-android-objcopy" \
-            OBJDUMP="$AARCH64_TC/aarch64-linux-android-objdump" \
-            STRIP="$AARCH64_TC/aarch64-linux-android-strip" \
-            CROSS_COMPILE="$AARCH64_TC/aarch64-linux-android-" \
-            CROSS_COMPILE_ARM32="$ARM32_TC/arm-linux-androideabi-" \
-            HOSTCC=gcc a31_defconfig
+            CC="$CLANG_TOOLS/clang" LD="$CLANG_TOOLS/ld.lld" \
+            AR="$CLANG_TOOLS/llvm-ar" NM="$CLANG_TOOLS/llvm-nm" \
+            OBJCOPY="$CLANG_TOOLS/llvm-objcopy" OBJDUMP="$CLANG_TOOLS/llvm-objdump" \
+            STRIP="$CLANG_TOOLS/llvm-strip" HOSTCC=gcc HOSTCXX=g++ \
+            CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- a31_defconfig
           grep -q '^CONFIG_BPF=y$' out/.config
           grep -q '^CONFIG_BPF_SYSCALL=y$' out/.config
           grep -q '^CONFIG_BPF_JIT=y$' out/.config
@@ -554,14 +554,12 @@ jobs:
         run: |
           set -o pipefail
           make O="$GITHUB_WORKSPACE/out" ARCH=arm64 \
-            CC="$AARCH64_TC/aarch64-linux-android-gcc" LD="$AARCH64_TC/aarch64-linux-android-ld" \
-            AR="$AARCH64_TC/aarch64-linux-android-ar" NM="$AARCH64_TC/aarch64-linux-android-nm" \
-            OBJCOPY="$AARCH64_TC/aarch64-linux-android-objcopy" \
-            OBJDUMP="$AARCH64_TC/aarch64-linux-android-objdump" \
-            STRIP="$AARCH64_TC/aarch64-linux-android-strip" \
-            CROSS_COMPILE="$AARCH64_TC/aarch64-linux-android-" \
-            CROSS_COMPILE_ARM32="$ARM32_TC/arm-linux-androideabi-" \
-            HOSTCC=gcc -j"$(nproc)" Image.gz-dtb \
+            CC="$CLANG_TOOLS/clang" LD="$CLANG_TOOLS/ld.lld" \
+            AR="$CLANG_TOOLS/llvm-ar" NM="$CLANG_TOOLS/llvm-nm" \
+            OBJCOPY="$CLANG_TOOLS/llvm-objcopy" OBJDUMP="$CLANG_TOOLS/llvm-objdump" \
+            STRIP="$CLANG_TOOLS/llvm-strip" HOSTCC=gcc HOSTCXX=g++ \
+            CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- -j"$(nproc)" Image.gz-dtb \
             2>&1 | tee bpf54-queue-stack-build.log
           test -s out/kernel/bpf/queue_stack_maps.o
           test -s out/vmlinux
@@ -597,4 +595,4 @@ jobs:
             out/.config
             out/vmlinux
             out/kernel/bpf/queue_stack_maps.o
-            out/arch/arm64/boot/Image.gz-dtb
+            out/arch/arm64/boot/Image.gz-dtb\n            a31-clang-version.txt\n            a31-clang-archive.sha256
